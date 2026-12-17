@@ -1,0 +1,9 @@
+.venv/
+__pycache__/
+.ipynb_checkpoints/
+data/
+*.csv
+*.csv.gz
+*.parquet
+submission-top10*.txt
+*.zip
