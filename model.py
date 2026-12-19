@@ -1,3 +1,5 @@
+import os
+
 import lightgbm as lgb
 import numpy as np
 import pandas as pd
@@ -5,9 +7,14 @@ from catboost import CatBoostRanker
 
 from metric import dcg10
 
+# Семь потоков использовались при обучении итоговой модели
+THREADS = int(os.environ.get("RANKING_THREADS", min(7, os.cpu_count() or 1)))
+if THREADS < 1:
+    raise ValueError("RANKING_THREADS должно быть положительным числом")
+
 PARAMS = dict(
     learning_rate=0.07, num_leaves=12, min_data_in_leaf=200, lambda_l2=5,
-    feature_fraction=0.85, seed=42, num_threads=7, force_col_wise=True, verbosity=-1,
+    feature_fraction=0.85, seed=42, num_threads=THREADS, force_col_wise=True, verbosity=-1,
 )
 
 
@@ -45,7 +52,7 @@ def yeti_scores(x, y, sizes, candidates, columns):
 
     model = CatBoostRanker(
         loss_function="YetiRank:permutations=2", iterations=160, depth=7,
-        learning_rate=0.11, l2_leaf_reg=2, random_seed=42, thread_count=7,
+        learning_rate=0.11, l2_leaf_reg=2, random_seed=42, thread_count=THREADS,
         border_count=64, one_hot_max_size=50, bootstrap_type="Bernoulli",
         subsample=0.8, allow_writing_files=False, verbose=False,
     )
@@ -53,7 +60,7 @@ def yeti_scores(x, y, sizes, candidates, columns):
     labels = y / np.repeat(dcg10(y, y, sizes), sizes)
     groups = np.repeat(np.arange(len(sizes)), sizes)
     model.fit(train, labels, group_id=groups, cat_features=["category"])
-    return model.predict(test, thread_count=7)
+    return model.predict(test, thread_count=THREADS)
 
 
 def standardize(score, sizes):
@@ -69,7 +76,7 @@ def standardize(score, sizes):
 def predict(x, y, sizes, candidates, candidate_sizes, columns):
     scores = {}
     for name, model in fit_models(x, y, sizes):
-        raw = model.predict(candidates, raw_score=True, num_threads=PARAMS["num_threads"])
+        raw = model.predict(candidates, raw_score=True, num_threads=THREADS)
         scores[name] = standardize(raw, candidate_sizes)
     raw = yeti_scores(x, y, sizes, candidates, columns)
     scores["YetiRank"] = standardize(raw, candidate_sizes)

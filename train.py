@@ -12,10 +12,12 @@ from model import predict
 
 
 KEYS = ["search_id", "item_id"]
+# Строки сохраняют ведущие нули и лексикографический порядок при равных прогнозах
+KEY_TYPES = {name: pl.String for name in KEYS}
 
 
 def read_data(path):
-    df = pl.read_csv(path, infer_schema_length=10000)
+    df = pl.read_csv(path, schema_overrides=KEY_TYPES, infer_schema_length=10000)
     if "target" in df.columns:
         # Убираем только целые выдачи без действий, внутри остальных сохраняем и нули
         df = df.filter(pl.col("target").max().over("search_id") > 0)
@@ -55,7 +57,7 @@ def submit(data, output, train, features):
         features.to_numpy(), train["target"].to_numpy(), group_sizes(train),
         candidates.to_numpy(), group_sizes(test), features.columns,
     )
-    template = pl.read_csv(data / "sample_submission.csv", columns=KEYS)
+    template = pl.read_csv(data / "sample_submission.csv", columns=KEYS, schema_overrides=KEY_TYPES)
     predictions = test.select(KEYS).with_columns(score=pl.Series(scores["Ensemble"]))
     # После сортировки теста порядок строк может отличаться от шаблона
     result = template.join(predictions, on=KEYS, how="left", validate="1:1", maintain_order="left")
