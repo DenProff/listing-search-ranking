@@ -1,5 +1,9 @@
 import lightgbm as lgb
 import numpy as np
+import pandas as pd
+from catboost import CatBoostRanker
+
+from metric import dcg10
 
 PARAMS = dict(
     learning_rate=0.07, num_leaves=12, min_data_in_leaf=200, lambda_l2=5,
@@ -24,6 +28,33 @@ def fit_models(x, y, sizes):
         lgb.Dataset(x, label=levels, group=sizes), num_boost_round=160,
     )
 
+    # Вторая настройка LambdaRank подобрана вместе с остальными моделями на днях 1–3
+    yield "LambdaRank CV", lgb.train(
+        dict(PARAMS, objective="lambdarank", label_gain=[0, 1, 2, 3],
+             lambdarank_truncation_level=13, learning_rate=0.06, num_leaves=15,
+             min_data_in_leaf=500, lambda_l2=11, feature_fraction=0.9),
+        lgb.Dataset(x, label=y, group=sizes), num_boost_round=120,
+    )
+
+
+def yeti_scores(x, y, sizes, candidates, columns):
+    train = pd.DataFrame(x, columns=columns)
+    test = pd.DataFrame(candidates, columns=columns)
+    for frame in (train, test):
+        frame["category"] = frame["category"].astype("int32")
+
+    model = CatBoostRanker(
+        loss_function="YetiRank:permutations=2", iterations=160, depth=7,
+        learning_rate=0.11, l2_leaf_reg=2, random_seed=42, thread_count=7,
+        border_count=64, one_hot_max_size=50, bootstrap_type="Bernoulli",
+        subsample=0.8, allow_writing_files=False, verbose=False,
+    )
+    # Учитываем разное число действий в выдачах через идеальный DCG
+    labels = y / np.repeat(dcg10(y, y, sizes), sizes)
+    groups = np.repeat(np.arange(len(sizes)), sizes)
+    model.fit(train, labels, group_id=groups, cat_features=["category"])
+    return model.predict(test, thread_count=7)
+
 
 def standardize(score, sizes):
     """Приводим оценки моделей к общей шкале отдельно в каждой выдаче"""
@@ -35,10 +66,16 @@ def standardize(score, sizes):
     return centered / np.repeat(std + 1e-10, sizes)
 
 
-def predict(x, y, sizes, candidates, candidate_sizes):
+def predict(x, y, sizes, candidates, candidate_sizes, columns):
     scores = {}
     for name, model in fit_models(x, y, sizes):
         raw = model.predict(candidates, raw_score=True, num_threads=PARAMS["num_threads"])
         scores[name] = standardize(raw, candidate_sizes)
-    scores["Ensemble"] = np.mean(list(scores.values()), axis=0)
+    raw = yeti_scores(x, y, sizes, candidates, columns)
+    scores["YetiRank"] = standardize(raw, candidate_sizes)
+
+    # Внутри каждой пары модели имеют одинаковый вес
+    first = (scores["LambdaRank"] + scores["XE_NDCG"]) / 2
+    second = (scores["LambdaRank CV"] + scores["YetiRank"]) / 2
+    scores["Ensemble"] = 0.25 * first + 0.75 * second
     return scores

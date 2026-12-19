@@ -29,7 +29,7 @@ def group_sizes(df):
 
 
 def validate(train, features):
-    # На дне 3 выбирали признаки и модели, день 4 оставили для контрольной проверки
+    # Для каждого разбиения обучение идёт только на предыдущих днях
     for day in (3, 4):
         before = train["day"] < day
         current = train["day"] == day
@@ -39,7 +39,7 @@ def validate(train, features):
         scores = {"pctr": valid["pctr"].to_numpy()}
         scores.update(predict(
             features.filter(before).to_numpy(), past["target"].to_numpy(), group_sizes(past),
-            features.filter(current).to_numpy(), sizes,
+            features.filter(current).to_numpy(), sizes, features.columns,
         ))
         for name, score in scores.items():
             value = ndcg10(valid["target"].to_numpy(), score, sizes)
@@ -53,7 +53,7 @@ def submit(data, output, train, features):
     print("Обучаю модели на днях 0-4")
     scores = predict(
         features.to_numpy(), train["target"].to_numpy(), group_sizes(train),
-        candidates.to_numpy(), group_sizes(test),
+        candidates.to_numpy(), group_sizes(test), features.columns,
     )
     template = pl.read_csv(data / "sample_submission.csv", columns=KEYS)
     predictions = test.select(KEYS).with_columns(score=pl.Series(scores["Ensemble"]))
